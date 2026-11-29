@@ -2825,7 +2825,7 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 	if len(windows) < 2 || least == 0 || len(body)/4 < least {
 		return cs, pl, nil, nil
 	}
-	req, err := parse(from, body)
+	req, err := parseMetadata(from, body)
 	if err != nil {
 		return cs, pl, nil, nil
 	}
@@ -2898,7 +2898,7 @@ func (c candidate) claudeAccount() bool {
 // another Claude subscription account after one refused it (retellMost),
 // and its size in tokens as estimate counts it.
 func tooBigToRetell(from provider.Protocol, body []byte) (int, bool) {
-	req, err := parse(from, body)
+	req, err := parseMetadata(from, body)
 	if err != nil {
 		return 0, false
 	}

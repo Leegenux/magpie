@@ -431,6 +431,26 @@ func TestReviewOnlyTurnsOfWork(t *testing.T) {
 	}
 }
 
+func TestReviewRuledGroupKeepsToolResultsWithImageAfterExpiredReasoning(t *testing.T) {
+	s, _, reviewer := reviewGroup(t)
+	g, _, _ := provider.FindGroup("group/r")
+	g.Rules = []provider.Rule{{Use: "a/small", Tokens: 1}}
+	if err := provider.SaveGroup(g); err != nil {
+		t.Fatal(err)
+	}
+	// The nameless call's cache entry is gone. The image follows the tool
+	// results in the same turn once that empty assistant message is dropped.
+	body := strings.TrimSuffix(chat("inspect the files", nil, reviewLeast, `,"stream":true`), "]}") +
+		`,{"role":"assistant","tool_calls":[{"id":"call_gone__rk16__AAAAAAAAAAAAAAAA","type":"function","function":{"name":"","arguments":"{}"}}]}` +
+		`,{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + pngA + `"}}]}]}`
+	if code, out := postAs(t, s, "expired-carry", body); code != 200 || !strings.Contains(out, "from ka") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if _, asks := reviewer.counts(); asks != 1 {
+		t.Fatalf("reviewer was asked %d times, want 1", asks)
+	}
+}
+
 // A turn is reviewed once: its next answer goes unreviewed. A review that
 // failed isn't counted, and the next turn is reviewed again.
 func TestReviewOnceATurn(t *testing.T) {

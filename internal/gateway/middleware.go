@@ -164,7 +164,7 @@ func gatewayHooks(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		return w, body, func() {}
 	}
 	info := plugin.GatewayContext{Origin: gatewayOrigin(r), Protocol: string(from), Model: modelOf(body), Stream: streamOf(body), Path: r.URL.Path, Agent: agentOf(r), Session: sessionOf(r.Header), Kind: hookKind(r, agentOf(r)), Caller: pluginCaller(r.Context()), Key: hookKey(r)}
-	if req, err := parse(from, body); err == nil {
+	if req, err := parseMetadata(from, body); err == nil {
 		info.Cwd = workDir(req)
 		info.Query = gatewayQuery(req)
 	}

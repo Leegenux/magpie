@@ -3509,6 +3509,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	var hit *RuleHit
 	var ruleAt, words string
 	var ruleReq *Request // parsed for the rules of the group or a group in it
+	wantWhole := wantsWhole(r.Context())
+	reviewing := isGroup && g.Review != "" && !wantWhole && reviews(from) && !ownReview(r)
 	// a classifier's own call to a group (a group's classifier may be one)
 	// asks no classifier in turn: one that is, however far round, the group
 	// asking would ask itself for ever
@@ -3530,7 +3532,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if isGroup && slices.ContainsFunc(ms, func(m provider.Member) bool {
 		return g.Ruled() || slices.ContainsFunc(m.Via, provider.Group.Ruled)
 	}) {
-		if req, err := parse(from, body); err == nil {
+		readRules := parseMetadata
+		if reviewing {
+			// The reviewer counts the actual turn. Metadata can retain an
+			// assistant step after the reasoning on its nameless call expires.
+			readRules = parse
+		}
+		if req, err := readRules(from, body); err == nil {
 			ruleReq, ruleAt, words = req, ruleKey(g, r.Header, req), firstWords(req)
 			ruleReq.subagent = subOf(r.Header) != "" ||
 				(agent == "codex" || fromCodex(r.Header)) && usage.PurposeOf(call.Kind) == "kind:collab_spawn"
@@ -3595,7 +3603,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		} else {
 			body, currentImage = textOnlyBody(from, body)
 		}
-		if req, err := parse(from, body); err == nil && !currentImage {
+		if req, err := parseMetadata(from, body); err == nil && !currentImage {
 			for _, msg := range req.Messages {
 				if slices.ContainsFunc(msg.Parts, func(part Part) bool { return part.Kind == Image }) {
 					currentImage = true
@@ -4229,7 +4237,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// way to Codex, and who sealed it remembered once it has answered
 	// (#1099)
 	var sealedBy *candidate
-	wantWhole := wantsWhole(r.Context())
 	if from == provider.Responses && (compactionTriggerIn(body) || unaryCompact(r)) {
 		watch := &compactionWatch{w: w}
 		w = watch
@@ -4287,7 +4294,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// is left, and a turn whose answer it sent back goes to it first
 	reviewer, reviewKey, reviewTurnN := "", "", 0
 	var reviewReq *Request
-	if isGroup && g.Review != "" && !wantWhole && reviews(from) && !ownReview(r) {
+	if reviewing {
 		reviewReq = ruleReq
 		if reviewReq == nil {
 			reviewReq, _ = parse(from, body)
@@ -5263,7 +5270,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		outgrew := false // a failure that didn't say so was the request's length
 		if !hw.passing && !hw.refused && hw.code() >= 400 {
-			if req, err := parse(from, attemptBody); err == nil {
+			if req, err := parseMetadata(from, attemptBody); err == nil {
 				if msg, ok := tooLongUnsaid(c.p, c.model, estimate(req), s.heldOf(c.p.ID, c.model), hw.code(), hw.errBody()); ok {
 					// told as an overflow: not asked again, of this one or
 					// another, and nobody rests
@@ -5855,7 +5862,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// no token estimate filters those members. Nobody rests.
 			tokens := 0
 			if hw.code() != http.StatusRequestEntityTooLarge {
-				if req, err := parse(from, attemptBody); err == nil {
+				if req, err := parseMetadata(from, attemptBody); err == nil {
 					tokens = estimate(req)
 				}
 			}
@@ -7092,7 +7099,7 @@ func autoPicks(c candidate) bool {
 // lastUserText is what the user said last (userSaid), which Copilot's Auto
 // picks a model for — not a notice or reminder the agent put in after it.
 func lastUserText(from provider.Protocol, body []byte) string {
-	req, err := parse(from, body)
+	req, err := parseMetadata(from, body)
 	if err != nil {
 		return ""
 	}
@@ -11409,18 +11416,23 @@ func upstreamPath(p provider.Provider, proto provider.Protocol, model, sent stri
 // Only the allowlist contracts below promise a required callable function:
 // other protocols have server, custom and MCP tools the IR cannot render.
 func parse(proto provider.Protocol, body []byte) (*Request, error) {
-	return parseIn(proto, body, false)
+	return parseRequest(proto, body, false, false)
 }
 
-// parseIn is parse, for facts only as readResponses, readChat and
-// readAnthropic say.
-func parseIn(proto provider.Protocol, body []byte, facts bool) (*Request, error) {
-	return parseRequest(proto, body, facts, false)
+// parseMetadata is for readers that do not send carried reasoning upstream.
+func parseMetadata(proto provider.Protocol, body []byte) (*Request, error) {
+	return parseRequestFor(proto, body, false, false, false)
 }
 
 // parseRequest keeps native instruction messages for Responses-to-Responses
 // turns. Routing facts and subscription backends keep their existing mapping.
 func parseRequest(proto provider.Protocol, body []byte, facts, keepInstructions bool) (*Request, error) {
+	return parseRequestFor(proto, body, facts, keepInstructions, !facts)
+}
+
+// parseRequestFor reads the request, with carried reasoning restored only
+// when a consumer needs the contents of those items.
+func parseRequestFor(proto provider.Protocol, body []byte, facts, keepInstructions, restoreReasoning bool) (*Request, error) {
 	var req *Request
 	var err error
 	switch proto {
@@ -11436,17 +11448,21 @@ func parseRequest(proto provider.Protocol, body []byte, facts, keepInstructions 
 	if err != nil {
 		return nil, err
 	}
-	return afterParse(proto, body, req)
+	return finishParse(proto, body, req, restoreReasoning)
 }
 
 // afterParse is what every parse of a client's request does after reading
 // it, whichever reader read it (parseRequest, parseTranslated).
 func afterParse(proto provider.Protocol, body []byte, req *Request) (*Request, error) {
+	return finishParse(proto, body, req, true)
+}
+
+func finishParse(proto provider.Protocol, body []byte, req *Request, restoreReasoning bool) (*Request, error) {
 	// a call's id may carry Gemini's thought signature (gemini_signature.go)
 	unsignCalls(req)
 	// and the sealed reasoning a Responses upstream gave before it
 	// (reasoning_carry.go)
-	unreasonCalls(req)
+	unreasonCalls(req, restoreReasoning)
 	// a call naming no function, which an upstream turns the whole
 	// request away for, and its answer (nameless_calls.go, #7565)
 	withoutNamelessCalls(req)

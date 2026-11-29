@@ -133,3 +133,98 @@ func TestOwnPausedListedOnceARequest(t *testing.T) {
 		t.Fatal("a write did not list OwnPaused anew")
 	}
 }
+
+// TestClaudeStandInListedOnceARequest covers the catalog's Claude lookup
+// on a machine with no saved Claude account (#5430).
+func TestClaudeStandInListedOnceARequest(t *testing.T) {
+	claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	defer func(d time.Duration) { heldFor = d }(heldFor)
+	heldFor = time.Hour
+	release := Hold()
+	defer release()
+	if _, ok := claudeStandInAccount(); ok {
+		t.Fatal("found a stand-in account before saving one")
+	}
+	checkHeld := func(want string) {
+		t.Helper()
+		loginsMu.Lock()
+		done := make(chan [20]string, 1)
+		go func() {
+			var users [20]string
+			for i := range users {
+				if p, ok := claudeStandInAccount(); ok {
+					users[i] = p.Account.User
+				}
+			}
+			done <- users
+		}()
+		select {
+		case users := <-done:
+			loginsMu.Unlock()
+			for _, user := range users {
+				if user != want {
+					t.Fatalf("stand-in = %q, want %q", user, want)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			loginsMu.Unlock()
+			<-done
+			t.Fatal("stand-in lookup waited for loginsMu after the catalog had read the account list")
+		}
+	}
+	checkHeld("")
+	saveLogins(t, savedLogin{Agent: "claude", User: "a@x.com", Auth: []byte(`{"claudeAiOauth":{"accessToken":"tok-a","refreshToken":"r-a"}}`)})
+	if p, ok := claudeStandInAccount(); !ok || p.Account == nil || p.Account.User != "a@x.com" {
+		t.Fatal("did not find the newly saved Claude account")
+	}
+	checkHeld("a@x.com")
+}
+
+func TestClaudeStandInWakesTimedOffAccountDuringHold(t *testing.T) {
+	claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	now := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	holdOffClock(t, &now)
+	until := now.Add(time.Hour)
+	saveLogins(t,
+		savedLogin{Agent: "claude", User: "a@x.com", On: true, Seen: now.Add(-time.Minute), Auth: []byte(`{"claudeAiOauth":{"accessToken":"tok-a","refreshToken":"r-a"}}`)},
+		savedLogin{Agent: "claude", User: "b@x.com", Seen: now, OffUntil: until.Format(time.RFC3339), Auth: []byte(`{"claudeAiOauth":{"accessToken":"tok-b","refreshToken":"r-b"}}`)},
+	)
+	defer func(d time.Duration) { heldFor = d }(heldFor)
+	heldFor = time.Hour
+	release := Hold()
+	defer release()
+	if p, ok := claudeStandInAccount(); !ok || p.Account.User != "a@x.com" {
+		t.Fatal("the enabled account was not selected before the timed stop expired")
+	}
+	now = until
+	p, ok := claudeStandInAccount()
+	if !ok {
+		t.Fatal("no stand-in account when the timed stop expired")
+	}
+	if p.Account.User != "b@x.com" {
+		t.Fatalf("stand-in = %q after timed stop, want b@x.com", p.Account.User)
+	}
+}
+
+// TestPluginSignInAtNeedsNoLock checks that usage polling can read its
+// sign-in counter while another operation holds logins.json's lock (#5430).
+func TestPluginSignInAtNeedsNoLock(t *testing.T) {
+	signIn(t)
+	want := pluginSignInAt()
+	loginsMu.Lock()
+	done := make(chan uint64, 1)
+	go func() { done <- pluginSignInAt() }()
+	select {
+	case got := <-done:
+		loginsMu.Unlock()
+		if got != want {
+			t.Fatalf("sign-in counter = %d, want %d", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		loginsMu.Unlock()
+		<-done
+		t.Fatal("pluginSignInAt waited for loginsMu")
+	}
+}

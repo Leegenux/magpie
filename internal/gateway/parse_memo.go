@@ -65,7 +65,7 @@ func readFacts(proto provider.Protocol, body []byte) bodyFacts {
 	if f := factsParsed.Load(); f != nil {
 		(*f)(body)
 	}
-	req, err := parseIn(proto, body, true)
+	req, err := parseRequest(proto, body, true, false)
 	if err != nil {
 		return bodyFacts{}
 	}

@@ -450,6 +450,8 @@ rule. This changes the trace, not the candidates' routing order.
 
 ## Constraints and failure behavior
 
+- Routing facts, tool-loop checks and conversation recording read the tool IDs without reopening their carried Responses reasoning (`parseMetadata`, `readFacts`). A nameless assistant call with a well-formed reasoning key still marks an assistant step for turn counting after the cache entry expires. Request translation restores the reasoning from the call and uses the same original ID on its result (`unreasonCalls` in [`reasoning_carry.go`](../../internal/gateway/reasoning_carry.go)). Reading a recently used signature leaves its file timestamp alone. Concurrent readers of an old signature share a refresh, and pruning rechecks a candidate's age before removing it (`keptSignature` and `pruneSignatures` in [`gemini_sigstore.go`](../../internal/gateway/gemini_sigstore.go)). On Windows, replaying a long tool history previously reopened those files and rewrote their timestamps while the request waited to be routed.
+
 - An upstream that explicitly refuses optional request fields is retried without those fields (`refusedOptional`, `unsupportedFieldList` in [`gateway.go`](../../internal/gateway/gateway.go)), and that provider's later requests on the same API leave them out while the gateway runs. NVIDIA NIM's ``Validation: Unsupported parameter(s): `enable_thinking` `` is such a refusal (#6132, shileixiansheng), as is a comma-separated list of unsupported parameters. Only named root fields are dropped: a value error, a nested location, an input echo or another provider's accepted field stays. A client's `reasoning_effort`, native `thinking` object and other fields survive when only `enable_thinking` is refused. `TestNIMUnsupportedParameterList` and `TestNIMUnsupportedThinkingRetriedWithEffort` cover the literal error, wrapped errors and high/max Chat requests, whole and streamed.
 - An image or video model's row in `/v1/models` (listed for `?kind=image` or `video`, for Cherry Studio, or for another magpie's `X-Magpie-Drawers` and `X-Magpie-Videomakers`) keeps the private `kind` and `modalities` and also has `output_modalities`, `["image"]` or `["video"]`, the field OpenAI-compatible clients read to tell a runner from a chat model (#3057, frankdzh). It never names text, so those readers don't take it for a model to chat with (`drawerObjects` and `videomakerObjects` in [`gateway.go`](../../internal/gateway/gateway.go); `TestDrawerObjectsAdvertiseImageOutputModalities`, `TestMediaRowsOutputModalities`).
 - A Gemini client's error says Google's status name for its HTTP code (`geminiStatus` in [`gateway.go`](../../internal/gateway/gateway.go), #7955): 409 is `ABORTED`, 422 `INVALID_ARGUMENT`, 499 `CANCELLED`, 501 `UNIMPLEMENTED`, 504 `DEADLINE_EXCEEDED`, a code with no name `UNKNOWN`. An error event in a Gemini stream keeps its own status; one without a status goes as 502 `UNAVAILABLE`. `streamTranslated` passes a held error's status on to the last event once the continuation tries end, so a 429 in the middle of a reply stays a rate limit instead of becoming a gateway error (`TestGeminiErrorStatusNames`, `TestGeminiStreamErrorKeepsItsStatus`, `TestGeminiTranslatedStreamErrorKeepsItsStatus`).
@@ -1117,7 +1119,10 @@ conversation when it is long.
   tool results (`turnResults`) and had no answer reviewed yet
   (`reviewedIn`). An answer to a question, or after a look or two, and a
   turn's answers after its first review stream as they come. A held
-  reply gets `: keepalive` lines while it waits.
+  reply gets `: keepalive` lines while it waits. When the reviewer uses
+  the parse shared with group rules, that parse restores carried reasoning
+  so a nameless call whose reasoning entry expired is dropped when it
+  leaves an empty assistant step.
 - A reply that begins a call of one of the agent's tools (`callBegins`:
   Anthropic's `tool_use` block, a Chat delta's `tool_calls` or
   `function_call`, a Responses item the agent runs) stops being held at
