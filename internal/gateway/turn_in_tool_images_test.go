@@ -54,6 +54,75 @@ func TestTurnInCarriesAnImageBesideItsToolResult(t *testing.T) {
 	}
 }
 
+func TestRoutingKeepsToolResultImageAfterExpiredReasoning(t *testing.T) {
+	fresh(t)
+	chat := `{"model":"m","messages":[` +
+		`{"role":"user","content":"read the screenshot"},` +
+		`{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"read","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"t1","content":"(see attached image)"},` +
+		`{"role":"assistant","tool_calls":[{"id":"t2__rk16__AAAAAAAAAAAAAAAA","type":"function","function":{"name":"","arguments":"{}"}}]},` +
+		`{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo"}}]}]}`
+	responses := `{"model":"m","input":[` +
+		`{"role":"user","content":"read the screenshot"},` +
+		`{"type":"function_call","call_id":"t1","name":"read","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"t1","output":"(see attached image)"},` +
+		`{"type":"function_call","call_id":"t2__rk16__AAAAAAAAAAAAAAAA","name":"","arguments":"{}"},` +
+		`{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo"}]}]}`
+	for _, tc := range []struct {
+		proto provider.Protocol
+		body  string
+	}{
+		{provider.Chat, chat},
+		{provider.Responses, responses},
+	} {
+		body := []byte(tc.body)
+		if facts := readFacts(tc.proto, body); facts.turn != 1 || !facts.within {
+			t.Errorf("%v affinity: turn %d within %v, want 1 true", tc.proto, facts.turn, facts.within)
+		}
+		metadata, err := parseMetadata(tc.proto, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turn, within, began := turnBegun(metadata); turn != 1 || !within || began != (turnAt{}) {
+			t.Errorf("%v rules: turn %d within %v began %+v, want the first turn", tc.proto, turn, within, began)
+		}
+	}
+}
+
+func TestRoutingStartsNewImageTurnAfterRealAssistantReply(t *testing.T) {
+	fresh(t)
+	body := []byte(`{"model":"m","input":[` +
+		`{"role":"user","content":"read the screenshot"},` +
+		`{"type":"function_call","call_id":"t1","name":"read","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"t1","output":"ok"},` +
+		`{"type":"function_call","call_id":"t2__rk16__AAAAAAAAAAAAAAAA","name":"","arguments":"{}"},` +
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The file is ready."}]},` +
+		`{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo"}]}]}`)
+	if facts := readFacts(provider.Responses, body); facts.turn != 2 || facts.within {
+		t.Errorf("Responses affinity: turn %d within %v, want 2 false", facts.turn, facts.within)
+	}
+}
+
+func TestChatFactsWithNamelessCarriedReasoningDoesNotReadGeminiSignatures(t *testing.T) {
+	fresh(t)
+	signature := sigKeptTail + "AAAAAAAAAAAAAAAA"
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"read the screenshot"},` +
+		`{"role":"assistant","reasoning_details":[{"type":"reasoning.encrypted","data":"` + signature + `"}],"tool_calls":[` +
+		`{"id":"t1__rk16__AAAAAAAAAAAAAAAA","type":"function","function":{"name":"","arguments":"{}"}},` +
+		`{"id":"t2` + signature + `","type":"function","function":{"name":"read","arguments":"{}"}}]}]}`)
+	oldDir := sigDir
+	t.Cleanup(func() { sigDir = oldDir })
+	reads := 0
+	sigDir = func() string {
+		reads++
+		return oldDir()
+	}
+	readFacts(provider.Chat, body)
+	if reads != 0 {
+		t.Errorf("Chat facts accessed the signature store %d times", reads)
+	}
+}
+
 // An image of the user's own still begins a turn, when no result of the
 // turn's is waiting: a screenshot pasted with the next ask is a turn.
 func TestTurnInCountsTheUsersOwnImage(t *testing.T) {

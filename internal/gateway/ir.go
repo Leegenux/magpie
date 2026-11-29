@@ -94,6 +94,11 @@ type Part struct {
 	Sealed   json.RawMessage
 	SealedBy string
 
+	// carriedStep marks a metadata placeholder for a nameless call's
+	// reasoning. It can count as an assistant step without ending a run of
+	// tool results and their attachments.
+	carriedStep bool
+
 	// web_search: Text is the query
 	Hits []Hit
 

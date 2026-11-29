@@ -125,7 +125,7 @@ func conversationParts(role string, parts []Part) []sessions.Part {
 func conversationTurn(proto provider.Protocol, input, output []byte) sessions.GatewayTurn {
 	t := sessions.GatewayTurn{Input: []sessions.Part{}, Output: []sessions.Part{}}
 	input, output = redact.ScrubJSON(input), redact.ScrubJSON(output)
-	q, err := parse(proto, input)
+	q, err := parseMetadata(proto, input)
 	if err != nil {
 		t.Cut = true
 	} else {
@@ -252,7 +252,7 @@ func conversationJSON(proto provider.Protocol, body []byte) ([]sessions.Part, er
 	default:
 		request, _ = json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": raw["content"]}}})
 	}
-	q, err := parse(proto, request)
+	q, err := parseMetadata(proto, request)
 	if err != nil {
 		return nil, err
 	}
