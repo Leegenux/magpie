@@ -72,7 +72,7 @@ func (s *Server) toolLoopGuard(w http.ResponseWriter, r *http.Request, from prov
 	if (from == provider.Anthropic || from == provider.Chat) && !textToolNotes(tail) {
 		return body, false
 	}
-	req, err := parse(from, tail)
+	req, err := parseMetadata(from, tail)
 	if err != nil {
 		return body, false // serve says what is wrong with it
 	}

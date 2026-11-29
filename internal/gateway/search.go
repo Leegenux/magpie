@@ -312,7 +312,7 @@ func searchAsked(proto provider.Protocol, body []byte) bool {
 	if !bodyHas(body, "web_search") && !bodyHas(body, "oogle_search") && !bodyHas(body, "googleSearch") {
 		return false
 	}
-	req, err := parse(proto, body)
+	req, err := parseMetadata(proto, body)
 	return err == nil && req.WebSearch
 }
 
