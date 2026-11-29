@@ -445,13 +445,13 @@ func notePluginLapse(pp plugin.Provider, key string, status int) {
 }
 
 // What plugin accounts' sign-ins were told of (a request's answer, a usage
-// reading, a sign-in) is counted, under loginsMu: pluginSignInTold
-// counts it all, and pluginSignInSaid has the count each account was last
-// told of at. A count, not a time: Windows' clock moves in ticks of up to
-// 15.6ms, and a reading begun just after an answer would read as begun
-// with it.
+// reading, a sign-in) is counted. Windows' clock is too coarse to order
+// these by time. Writers update the counter and pluginSignInSaid under
+// loginsMu. Usage polls load just the counter without waiting for that
+// lock (#5430). The later update still compares with pluginSignInSaid
+// under the lock, so an older poll cannot replace a newer notice.
 var (
-	pluginSignInTold uint64
+	pluginSignInTold atomic.Uint64
 	pluginSignInSaid = map[string]uint64{}
 )
 
@@ -460,9 +460,7 @@ const toldNow = ^uint64(0)
 
 // pluginSignInAt is the count a usage reading beginning now goes by.
 func pluginSignInAt() uint64 {
-	loginsMu.Lock()
-	defer loginsMu.Unlock()
-	return pluginSignInTold
+	return pluginSignInTold.Load()
 }
 
 // notePluginLapseSince is notePluginLapse for what a usage reading begun
@@ -488,8 +486,7 @@ func notePluginLapseOf(agent, key string, status int, began uint64, text func(us
 		return
 	}
 	if began == toldNow {
-		pluginSignInTold++
-		began = pluginSignInTold
+		began = pluginSignInTold.Add(1)
 	}
 	pluginSignInSaid[said] = began
 	ls := readLogins()

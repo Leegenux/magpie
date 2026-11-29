@@ -473,7 +473,9 @@ func turnBegun(req *Request) (turn int, within bool, at turnAt) {
 	for n, m := range req.Messages {
 		if m.Role == "assistant" {
 			answered = true
-			results = false
+			if len(m.Parts) != 1 || !m.Parts[0].carriedStep {
+				results = false
+			}
 			continue
 		}
 		if m.Role != "user" {

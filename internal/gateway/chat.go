@@ -37,6 +37,10 @@ type cToolCall struct {
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
+func (c cToolCall) namelessCarried() bool {
+	return c.Function.Name == "" && reasonlessID(c.ID) != c.ID
+}
+
 type cRequest struct {
 	Model    string `json:"model"`
 	Messages []struct {
@@ -171,7 +175,9 @@ func readChat(body []byte, facts bool) (*Request, error) {
 			r.Messages = append(r.Messages, Message{Role: "user", Parts: chatParts(m.Content)})
 		case "assistant":
 			replied = true
-			if facts {
+			// A nameless carried call can leave only an assistant step marker.
+			// Keep its parts so the facts parser can distinguish that case.
+			if facts && !slices.ContainsFunc(m.ToolCalls, cToolCall.namelessCarried) {
 				r.Messages = append(r.Messages, Message{Role: "assistant"})
 				continue
 			}
@@ -188,7 +194,11 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: think})
 			}
 			msg.Parts = append(msg.Parts, chatParts(m.Content)...)
-			if sig := textSignature(m.ReasoningDetails); sig != "" {
+			var sig string
+			if !facts {
+				sig = textSignature(m.ReasoningDetails)
+			}
+			if sig != "" {
 				// Gemini's signature on the turn's text, given in
 				// reasoning_details (textSigDetail): on the text it signed,
 				// or a text of its own when the client kept none
@@ -205,6 +215,16 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				}
 			}
 			for _, tc := range m.ToolCalls {
+				if facts {
+					// Keep the marked call's ID for matching its result.
+					// A sibling call needs only its name to count as a real step.
+					part := Part{Kind: ToolCall, Name: tc.Function.Name}
+					if tc.namelessCarried() {
+						part.ID = tc.ID
+					}
+					msg.Parts = append(msg.Parts, part)
+					continue
+				}
 				msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: tc.ID, Name: tc.Function.Name, Args: parseArgs(tc.Function.Arguments),
 					Signature: googleSignature(tc.ExtraContent)})
 			}

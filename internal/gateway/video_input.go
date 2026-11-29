@@ -118,7 +118,7 @@ func hasCurrentVideo(from provider.Protocol, body []byte) bool {
 	if !bodyHas(body, "video") {
 		return false
 	}
-	req, err := parse(from, body)
+	req, err := parseMetadata(from, body)
 	return err == nil && currentVideo(req)
 }
 

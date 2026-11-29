@@ -72,7 +72,7 @@ func cacheApart(u Usage) bool {
 // each image at imageTokens (estimate reads no image's bytes); 0 when it
 // can't be read, or carries a file, whose tokens no size says.
 func promptEstimate(proto provider.Protocol, body []byte) int {
-	req, err := parseIn(proto, body, false)
+	req, err := parseMetadata(proto, body)
 	if err != nil || req == nil {
 		return 0
 	}

@@ -761,10 +761,19 @@ func claudeSignedOut(l savedLogin) string {
 
 // claudeStandInAccount is the Claude Code provider while Claude Code is
 // signed out, on claudeListed's account; false with no account saved.
+// Share the locked read across catalog builds (#5430). Apply timed stops
+// to the saved state on each lookup, since a stop can expire between
+// lookups without a write to invalidate the held result.
 func claudeStandInAccount() (Provider, bool) {
-	loginsMu.Lock()
-	ls := readLogins()
-	loginsMu.Unlock()
+	saved := heldOf("claudeStandInLogins", func() []savedLogin {
+		loginsMu.Lock()
+		defer loginsMu.Unlock()
+		if settings.AccountDiscoveryOff() {
+			return nil
+		}
+		return rawLogins()
+	})
+	ls, _ := wakeDue(saved, offClock())
 	user := claudeListed(ls)
 	if user == "" {
 		return Provider{}, false
