@@ -95,7 +95,7 @@ func loopIn(from provider.Protocol, body []byte) (_ *Request, _ toolLoop, ok boo
 	// differ is in no loop, and that is most turns of most conversations
 	tail, whole := peekOf(from, body)
 	if !whole {
-		if req, err := parse(from, tail); err == nil && !mayRepeat(req.Messages) {
+		if req, err := parseMetadata(from, tail); err == nil && !mayRepeat(req.Messages) {
 			return nil, toolLoop{}, false
 		}
 		tail = tailOf(from, body)
@@ -103,7 +103,7 @@ func loopIn(from provider.Protocol, body []byte) (_ *Request, _ toolLoop, ok boo
 	if (from == provider.Anthropic || from == provider.Chat) && !textToolNotes(tail) {
 		return nil, toolLoop{}, false
 	}
-	req, err := parse(from, tail)
+	req, err := parseMetadata(from, tail)
 	if err != nil {
 		return nil, toolLoop{}, false // serve says what is wrong with it
 	}

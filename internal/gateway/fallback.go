@@ -3391,7 +3391,7 @@ func (c candidate) claudeAccount() bool {
 // another Claude subscription account after one refused it (retellMost),
 // and its size in tokens as estimate counts it.
 func tooBigToRetell(from provider.Protocol, body []byte) (int, bool) {
-	req, err := parse(from, body)
+	req, err := parseMetadata(from, body)
 	if err != nil {
 		return 0, false
 	}

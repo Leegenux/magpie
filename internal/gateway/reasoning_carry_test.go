@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,8 +296,184 @@ func TestReasonedIDWithoutItsReasoning(t *testing.T) {
 		{Role: "assistant", Parts: []Part{{Kind: Text, Text: "hi"}, {Kind: ToolCall, ID: id, Name: "f"}}},
 		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: id, Text: "ok"}}},
 	}}
-	unreasonCalls(r)
+	unreasonCalls(r, true)
 	if p := r.Messages[0].Parts; len(p) != 2 || p[1].ID != "call_1" || r.Messages[1].Parts[0].CallID != "call_1" {
 		t.Fatalf("forgotten reasoning: %+v", r.Messages)
+	}
+}
+
+func TestReasoningHistoryMetadataDoesNotOpenItsStore(t *testing.T) {
+	fresh(t)
+	id := reasonedID("call_1", []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}`)})
+	body := fmt.Appendf(nil, `{"model":"codex/gpt-6.2-sol","messages":[{"role":"user","content":"Run the check"},{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":"{}"}}]},{"role":"tool","tool_call_id":%q,"content":"ok"}]}`, id, id)
+	oldDir := sigDir
+	t.Cleanup(func() { sigDir = oldDir })
+	reads := 0
+	sigDir = func() string {
+		reads++
+		return oldDir()
+	}
+
+	if facts := readFacts(provider.Chat, body); facts.turn != 1 || !facts.within {
+		t.Fatalf("tool continuation lost its routing facts: %+v", facts)
+	}
+	if reads != 0 {
+		t.Errorf("routing facts accessed the reasoning store %d times", reads)
+	}
+	reads = 0
+	reply := fmt.Appendf(nil, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":"{}"}}]}}]}`, id)
+	turn := conversationTurn(provider.Chat, body, reply)
+	if turn.Cut || len(turn.Input) != 3 || turn.Input[1].Name != "check" || turn.Input[2].Text != "ok" || len(turn.Output) != 1 || turn.Output[0].Name != "check" {
+		t.Fatalf("tool history was not recorded: %+v", turn)
+	}
+	if reads != 0 {
+		t.Errorf("conversation history accessed the reasoning store %d times", reads)
+	}
+}
+
+func TestResponsesFactsKeepTheTurnAfterNamelessCarriedReasoning(t *testing.T) {
+	fresh(t)
+	id := reasonedID("call_1", []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}`)})
+	body := fmt.Appendf(nil, `{"model":"m1","input":[{"role":"user","content":"Run the check"},{"type":"function_call","call_id":%q,"name":"","arguments":"{}"},{"role":"developer","content":"Use the workspace settings."}]}`, id)
+	if facts := readFacts(provider.Responses, body); facts.turn != 1 || !facts.within {
+		t.Fatalf("the agent reminder lost its turn after the assistant step: %+v", facts)
+	}
+	_, key := splitReasonedID(id)
+	if err := os.Remove(filepath.Join(sigDir(), key)); err != nil {
+		t.Fatal(err)
+	}
+	if facts := readFacts(provider.Responses, body); facts.turn != 1 || !facts.within {
+		t.Fatalf("expiring cached reasoning changed the agent reminder's turn: %+v", facts)
+	}
+}
+
+func TestCarriedReasoningIsReadOnlyForToolCalls(t *testing.T) {
+	fresh(t)
+	id := reasonedID("call_1", []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}`)})
+	body := fmt.Appendf(nil, `{"messages":[{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":"{}"}}]},{"role":"tool","tool_call_id":%q,"content":"ok"}]}`, id, id)
+	oldDir := sigDir
+	t.Cleanup(func() { sigDir = oldDir })
+	reads := 0
+	sigDir = func() string {
+		reads++
+		return oldDir()
+	}
+	q, err := parse(provider.Chat, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := string(buildResponses(q, "gpt-6.2-sol", "chatgpt.com", false))
+	if !strings.Contains(wire, `"encrypted_content":"e"`) || strings.Count(wire, `"call_id":"call_1"`) != 2 {
+		t.Fatalf("reasoning, call or result lost in translation: %s", wire)
+	}
+	if reads != 1 {
+		t.Fatalf("translation accessed the reasoning store %d times, want 1", reads)
+	}
+}
+
+func TestChatGatewayOnlyReadsCarriedReasoningForItsUpstream(t *testing.T) {
+	fresh(t)
+	up := &grokCallUp{}
+	server := httptest.NewServer(up)
+	t.Cleanup(server.Close)
+	if err := provider.Save(provider.Provider{ID: "carry-gateway", Name: "Carry test", Key: "local", Responses: server.URL + "/v1", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := reasonedID("call_1", []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}`)})
+	messages := []json.RawMessage{json.RawMessage(`{"role":"user","content":"Run the checks"}`)}
+	for i := range 10 {
+		messages = append(messages,
+			fmt.Appendf(nil, `{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":%q}}]}`, id, fmt.Sprintf(`{"step":%d}`, i)),
+			fmt.Appendf(nil, `{"role":"tool","tool_call_id":%q,"content":%q}`, id, fmt.Sprintf("step %d finished", i)))
+	}
+	request, err := json.Marshal(map[string]any{"model": "carry-gateway/m1", "messages": messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := sigDir
+	t.Cleanup(func() { sigDir = oldDir })
+	reads := 0
+	sigDir = func() string {
+		reads++
+		return oldDir()
+	}
+	status, reply := post(t, "/v1/chat/completions", string(request))
+	if status != 200 || !strings.Contains(reply, "Titled.") {
+		t.Fatalf("HTTP %d: %s", status, reply)
+	}
+	if reads != 10 {
+		t.Fatalf("ten translated tool calls accessed the reasoning store %d times", reads)
+	}
+}
+
+func TestKeptSignatureReadLeavesRecentFileTime(t *testing.T) {
+	fresh(t)
+	const sig = "recent signature"
+	key := keepSignature(sig)
+	path := filepath.Join(sigDir(), key)
+	set := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(path, set, set); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptSignature(key); got != sig {
+		t.Fatalf("kept signature = %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(set) {
+		t.Fatalf("reading a recent signature updated its file time from %s to %s", set, info.ModTime())
+	}
+}
+
+func TestConcurrentReadsOfStaleSignatureShareOneRefresh(t *testing.T) {
+	fresh(t)
+	const sig = "stale signature"
+	key := keepSignature(sig)
+	path := filepath.Join(sigDir(), key)
+	old := time.Now().Add(-sigKeep - time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	chtimes := sigChtimes
+	t.Cleanup(func() { sigChtimes = chtimes })
+	var writes atomic.Int32
+	refreshing := make(chan struct{})
+	release := make(chan struct{})
+	sigChtimes = func(path string, atime, mtime time.Time) error {
+		if writes.Add(1) == 1 {
+			close(refreshing)
+			<-release
+		}
+		return chtimes(path, atime, mtime)
+	}
+	first := make(chan string, 1)
+	go func() { first <- keptSignature(key) }()
+	select {
+	case <-refreshing:
+	case <-time.After(5 * time.Second):
+		close(release)
+		<-first
+		t.Fatal("a stale signature was not refreshed")
+	}
+	pruneSignature(path, false)
+	second := make(chan string, 1)
+	go func() { second <- keptSignature(key) }()
+	var got string
+	select {
+	case got = <-second:
+		close(release)
+	case <-time.After(5 * time.Second):
+		close(release)
+		<-first
+		<-second
+		t.Fatal("a second read waited for the timestamp write")
+	}
+	if one := <-first; one != sig || got != sig {
+		t.Fatalf("concurrent reads = %q, %q", one, got)
+	}
+	if count := writes.Load(); count != 1 {
+		t.Fatalf("concurrent reads issued %d timestamp writes, want 1", count)
 	}
 }

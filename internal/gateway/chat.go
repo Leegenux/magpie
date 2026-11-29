@@ -36,6 +36,10 @@ type cToolCall struct {
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
+func (c cToolCall) namelessCarried() bool {
+	return c.Function.Name == "" && reasonlessID(c.ID) != c.ID
+}
+
 type cRequest struct {
 	Model    string `json:"model"`
 	Messages []struct {
@@ -219,7 +223,9 @@ func readChat(body []byte, facts bool) (*Request, error) {
 			r.Messages = append(r.Messages, Message{Role: "user", Parts: chatParts(m.Content)})
 		case "assistant":
 			replied = true
-			if facts {
+			// A nameless carried call can leave only an assistant step marker.
+			// Keep its parts so the facts parser can distinguish that case.
+			if facts && !slices.ContainsFunc(m.ToolCalls, cToolCall.namelessCarried) {
 				r.Messages = append(r.Messages, Message{Role: "assistant"})
 				continue
 			}
@@ -229,7 +235,10 @@ func readChat(body []byte, facts bool) (*Request, error) {
 			// thinks wants it as the thinking part
 			think := chatReasoning(m.ReasoningContent, m.Reasoning, m.ReasoningText, m.ReasoningDetails)
 			said := chatParts(m.Content)
-			sig := textSignature(m.ReasoningDetails)
+			var sig string
+			if !facts {
+				sig = textSignature(m.ReasoningDetails)
+			}
 			// the turn's parts at their size at once, where three appends
 			// grew them (thinking, words, calls) twice or more a turn
 			if n := len(said) + len(m.ToolCalls) + boolInt(think != "") + boolInt(sig != ""); n > len(said) {
@@ -258,6 +267,16 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				}
 			}
 			for _, tc := range m.ToolCalls {
+				if facts {
+					// Keep the marked call's ID for matching its result.
+					// A sibling call needs only its name to count as a real step.
+					part := Part{Kind: ToolCall, Name: tc.Function.Name}
+					if tc.namelessCarried() {
+						part.ID = tc.ID
+					}
+					msg.Parts = append(msg.Parts, part)
+					continue
+				}
 				msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: tc.ID, Name: tc.Function.Name, Args: parseArgs(tc.Function.Arguments),
 					Signature: googleSignature(tc.ExtraContent)})
 			}

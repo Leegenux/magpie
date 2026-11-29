@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -77,15 +78,21 @@ func reasonedID(id string, items []json.RawMessage) string {
 	return id + reasonTail + key
 }
 
-// unreasonedID splits an id reasonedID made into the call's own id and
-// the reasoning items it refers to (none when magpie no longer has them).
-// Any other id comes back as it is.
-func unreasonedID(id string) (string, []json.RawMessage) {
-	own := reasonlessID(id)
+// splitReasonedID reads the key from the id without opening the store.
+func splitReasonedID(id string) (own, key string) {
+	own = reasonlessID(id)
 	if own == id {
-		return id, nil
+		return id, ""
 	}
-	key := id[len(own)+len(reasonTail):]
+	return own, id[len(own)+len(reasonTail):]
+}
+
+// unreasonedID restores the call's own id and any reasoning we still have.
+func unreasonedID(id string) (string, []json.RawMessage) {
+	own, key := splitReasonedID(id)
+	if key == "" {
+		return own, nil
+	}
 	var items []json.RawMessage
 	if kept := keptSignature(key); kept != "" {
 		if json.Unmarshal([]byte(kept), &items) != nil {
@@ -125,21 +132,35 @@ func carryReasoning(dec func(string, func(Event)) error, from, actual provider.P
 // assistant turn leads with the items its calls carried, sealed as the
 // Responses upstream gave them (buildResponses sends them back; another
 // API's build leaves them out), and a call and its result have the call's
-// own id. Messages are copied before they change.
-func unreasonCalls(r *Request) {
+// own id. A metadata reader only needs the ids. Messages are copied before
+// they change.
+func unreasonCalls(r *Request, restore bool) {
 	for i, m := range r.Messages {
 		var parts, lead []Part
 		for j, p := range m.Parts {
 			var items []json.RawMessage
 			switch p.Kind {
 			case ToolCall:
-				id, its := unreasonedID(p.ID)
+				var id string
+				if restore {
+					id, items = unreasonedID(p.ID)
+				} else {
+					var key string
+					id, key = splitReasonedID(p.ID)
+					if len(lead) == 0 && key != "" && p.Name == "" && m.Role == "assistant" {
+						// Keep the assistant step for turn counting when the
+						// nameless call is filtered below the metadata parse.
+						if _, err := base64.RawURLEncoding.DecodeString(key); err == nil {
+							lead = append(lead, Part{Kind: Thinking, carriedStep: true})
+						}
+					}
+				}
 				if id == p.ID {
 					continue
 				}
-				p.ID, items = id, its
+				p.ID = id
 			case ToolResult:
-				id, _ := unreasonedID(p.CallID)
+				id := reasonlessID(p.CallID)
 				if id == p.CallID {
 					continue
 				}

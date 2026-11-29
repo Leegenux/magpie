@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"os"
@@ -21,10 +22,13 @@ import (
 const (
 	sigKeyBytes = 12 // 16 base64url characters in the id
 	sigKeep     = 90 * 24 * time.Hour
+	sigTouchAge = time.Hour
 )
 
 var (
-	sigDir = func() string { return filepath.Join(settings.Dir(), "gemini-signatures") }
+	sigDir     = func() string { return filepath.Join(settings.Dir(), "gemini-signatures") }
+	sigChtimes = os.Chtimes
+	sigTouches sync.Map // file paths whose timestamps are being refreshed
 
 	sigPruneMu   sync.Mutex
 	sigPrunedAt  time.Time
@@ -73,13 +77,39 @@ func keptSignature(key string) string {
 		return ""
 	}
 	path := filepath.Join(sigDir(), key)
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) == 0 || sigKey(string(b)) != key {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	info, statErr := f.Stat()
+	var buffer bytes.Buffer
+	if statErr == nil && info.Size() > 0 {
+		buffer.Grow(int(min(info.Size(), 1<<20)) + bytes.MinRead)
+	}
+	_, err = buffer.ReadFrom(f)
+	f.Close()
+	sig := buffer.String()
+	if err != nil || sig == "" || sigKey(sig) != key {
 		return ""
 	}
 	now := time.Now()
-	os.Chtimes(path, now, now)
-	return string(b)
+	if statErr != nil || now.Sub(info.ModTime()) >= sigTouchAge {
+		refreshSignature(path)
+	}
+	return sig
+}
+
+// Readers of a stale signature share one timestamp update. Recheck the
+// file after claiming the update in case a previous reader just finished.
+func refreshSignature(path string) {
+	if _, busy := sigTouches.LoadOrStore(path, struct{}{}); busy {
+		return
+	}
+	defer sigTouches.Delete(path)
+	now := time.Now()
+	if info, err := os.Stat(path); err == nil && now.Sub(info.ModTime()) >= sigTouchAge {
+		sigChtimes(path, now, now)
+	}
 }
 
 // pruneSignatures removes, at most once per sigPruneTick, the signatures
@@ -103,8 +133,24 @@ func pruneSignatures(dir string) {
 		}
 		age := time.Since(info.ModTime())
 		if age > sigKeep || (e.Name()[0] == '.' && age > time.Hour) {
-			os.Remove(filepath.Join(dir, e.Name()))
+			pruneSignature(filepath.Join(dir, e.Name()), e.Name()[0] == '.')
 		}
+	}
+}
+
+// The directory snapshot may predate a reader's timestamp refresh.
+func pruneSignature(path string, temporary bool) {
+	if _, busy := sigTouches.LoadOrStore(path, struct{}{}); busy {
+		return
+	}
+	defer sigTouches.Delete(path)
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() {
+		return
+	}
+	age := time.Since(info.ModTime())
+	if age > sigKeep || (temporary && age > time.Hour) {
+		os.Remove(path)
 	}
 }
 

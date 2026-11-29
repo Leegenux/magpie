@@ -436,7 +436,11 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				}
 				var parts []Part
 				if facts {
-					if role != "assistant" {
+					if role == "assistant" {
+						// Keep the reply's presence through mergeTurns when the
+						// preceding call becomes just a carried step marker.
+						parts = []Part{{Kind: Text}}
+					} else {
 						parts = responsesFactParts(it.Content)
 					}
 				} else {
