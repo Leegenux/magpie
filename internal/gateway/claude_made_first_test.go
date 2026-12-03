@@ -172,6 +172,9 @@ func TestClaudeMadeFirstKeepsTheOtherAccountItsOwn(t *testing.T) {
 // (and the agent, retrying, gave up: 499).
 func TestClaudeMadeFirstSpentGoesToTheOther(t *testing.T) {
 	claudeMadeFirst(t, true)
+	// The failed-over account can still be waiting for an allowance reading.
+	// Other tests replace that reader, so join it before leaving this test.
+	t.Cleanup(narrowing.Wait)
 	restingUntil.Lock()
 	restingUntil.m = map[string]time.Time{}
 	restingUntil.Unlock()
@@ -184,15 +187,18 @@ func TestClaudeMadeFirstSpentGoesToTheOther(t *testing.T) {
 	send := func(msgs string) (int, string) {
 		t.Helper()
 		body := `{"model":"claude/claude-sonnet-5","max_tokens":100,"tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":` + msgs + `}`
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
 		done := make(chan struct{})
 		rec := httptest.NewRecorder()
 		go func() {
 			defer close(done)
-			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)))
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, "POST", "/v1/messages", strings.NewReader(body)))
 		}()
 		select {
 		case <-done:
-		case <-time.After(20 * time.Second):
+		case <-ctx.Done():
+			<-done
 			t.Fatal("no answer")
 		}
 		var res struct {
