@@ -1255,12 +1255,40 @@ func TestShimGoesThroughOnboarding(t *testing.T) {
 	}
 }
 
+func shimCaseNotUp(stderr, screen string, slowStart bool) bool {
+	// The screen dump can include text drawn after the deadline verdict.
+	return (screen == "" || slowStart) && strings.Contains(stderr, "claude-tui: Claude Code showed no prompt in the ") ||
+		screen != "" && !strings.Contains(stderr, screen)
+}
+
+func TestShimCaseNotUp(t *testing.T) {
+	const noPrompt = "claude-tui: Claude Code showed no prompt in the 3s its caller waits for it"
+	const trustScreen = "\nclaude-tui: screen| Yes, I trust this folder"
+	for _, c := range []struct {
+		name, stderr, screen string
+		slowStart, want      bool
+	}{
+		{"late trust screen on deliberate slow start", noPrompt + trustScreen, "trust this folder", true, true},
+		{"ordinary trust case with wrong verdict", noPrompt + trustScreen, "trust this folder", false, false},
+		{"expected no prompt", noPrompt + "\nclaude-tui: screen| Starting up", "Starting up", false, false},
+		{"usage prompt not reached", noPrompt, "", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := shimCaseNotUp(c.stderr, c.screen, c.slowStart); got != c.want {
+				t.Fatalf("should retry = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // A one-off run's caller (a /usage read, a test's "hi") tells the helper
 // when it stops waiting (DeadlineEnv), and the helper ends then on its
 // own, saying what Claude Code hadn't done and what it last drew. Killed
 // at the caller's deadline instead, it said nothing, and the reading's
 // error was "exit status 1" (#4830, mydosu, Windows).
 func TestShimEndsAtItsCallersDeadline(t *testing.T) {
+	const slowTrustCase = "trust unanswered, slow to start"
+	const firstWait = 3 * time.Second
 	wd, _ := os.Getwd()
 	for _, c := range []struct {
 		name, line, why, screen string
@@ -1284,7 +1312,7 @@ func TestShimEndsAtItsCallersDeadline(t *testing.T) {
 		{"banner, no /usage panel", `{"type":"command","command":"/usage"}`, "hadn't drawn /usage's panel in the", "magpie-claude-work-501", []string{"FAKE_USAGE_BANNER=never"}},
 		// Claude Code up only after the first deadline, as on a loaded
 		// machine: run again with more time, never failed for it
-		{"trust unanswered, slow to start", `{"type":"user","message":{"role":"user","content":"hello"}}`, "asked whether to trust " + wd + ", not answered in the", "trust this folder", []string{"FAKE_TRUST=deaf", TrustEnv + "=1", "FAKE_SLOW_START=3500ms"}},
+		{slowTrustCase, `{"type":"user","message":{"role":"user","content":"hello"}}`, "asked whether to trust " + wd + ", not answered in the", "trust this folder", []string{"FAKE_TRUST=deaf", TrustEnv + "=1", "FAKE_SLOW_START=3500ms"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The deadline counts from before the helper and Claude Code
@@ -1296,7 +1324,7 @@ func TestShimEndsAtItsCallersDeadline(t *testing.T) {
 			// so does one that ended after the prompt but before the case's
 			// screen was drawn (the banner case, "❯ /usage" alone).
 			// One whose screen has it is told as it is: the helper misread it.
-			for wait := 3 * time.Second; ; wait *= 2 {
+			for wait := firstWait; ; wait *= 2 {
 				start := time.Now()
 				by := start.Add(wait).UnixMilli()
 				out, stderr, err := runEndsTold(t, t.TempDir(), append(c.env, DeadlineEnv+"="+strconv.FormatInt(by, 10)), c.line)
@@ -1304,9 +1332,7 @@ func TestShimEndsAtItsCallersDeadline(t *testing.T) {
 				if err == nil || strings.Contains(out, `"type":"result"`) {
 					t.Fatalf("ended %v, wrote %q", err, out)
 				}
-				notUp := c.screen == "" && strings.Contains(stderr, "claude-tui: Claude Code showed no prompt in the ") ||
-					c.screen != "" && !strings.Contains(stderr, c.screen)
-				if notUp && wait < 12*time.Second {
+				if shimCaseNotUp(stderr, c.screen, c.name == slowTrustCase && wait == firstWait) && wait < 12*time.Second {
 					t.Logf("not up in %s, again with %s: %q", wait, 2*wait, stderr)
 					continue
 				}
