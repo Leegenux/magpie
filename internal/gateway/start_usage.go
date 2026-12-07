@@ -76,7 +76,7 @@ func startFillFor(proto provider.Protocol, sse bool, body []byte) *startFill {
 		return nil
 	}
 	return &startFill{estimate: func() int {
-		req, err := parseIn(proto, body, false)
+		req, err := parseMetadata(proto, body)
 		if err != nil || req == nil {
 			return 0
 		}

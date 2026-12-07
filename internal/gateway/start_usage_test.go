@@ -130,7 +130,7 @@ func grokRequest(t *testing.T) (string, int) {
 		"model": "fake/m1", "max_tokens": 64, "stream": true,
 		"messages": []any{map[string]any{"role": "user", "content": strings.Repeat("abcd", grokPrompt)}},
 	})
-	req, err := parseIn(provider.Anthropic, b, false)
+	req, err := parse(provider.Anthropic, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestMessageStartTellsEstimateAsSent(t *testing.T) {
 	)
 	pid, seen := asSentFake(t, true, "text/event-stream", stream)
 	body := strings.Replace(request, `"fake/m1"`, `"`+pid+`/fake-claude"`, 1)
-	req, err := parseIn(provider.Anthropic, []byte(strings.Replace(request, `"fake/m1"`, `"fake-claude"`, 1)), false)
+	req, err := parse(provider.Anthropic, []byte(strings.Replace(request, `"fake/m1"`, `"fake-claude"`, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
