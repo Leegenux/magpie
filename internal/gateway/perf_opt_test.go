@@ -211,7 +211,7 @@ func TestLeanImagesAndFactsEquivalence(t *testing.T) {
 		t.Fatalf("short or escaped string unexpectedly swapped")
 	}
 
-	// Verify readFacts matches full parseIn(..., false) on rich multimodal inputs.
+	// Verify readFacts matches the full parse on rich multimodal inputs.
 	cases := []struct {
 		name  string
 		proto provider.Protocol
@@ -267,9 +267,9 @@ func TestLeanImagesAndFactsEquivalence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.body)
 			got := readFacts(tc.proto, raw)
-			full, err := parseIn(tc.proto, raw, false)
+			full, err := parse(tc.proto, raw)
 			if err != nil {
-				t.Fatalf("parseIn full failed: %v", err)
+				t.Fatalf("full parse failed: %v", err)
 			}
 			var want bodyFacts
 			want.turn, want.within = turnIn(full)
@@ -283,7 +283,7 @@ func TestLeanImagesAndFactsEquivalence(t *testing.T) {
 
 	// Invalid block field type in Anthropic still fails in facts mode.
 	badAnth := []byte(`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":123}]}]}`)
-	if _, err := parseIn(provider.Anthropic, badAnth, true); err == nil {
+	if _, err := parseRequest(provider.Anthropic, badAnth, true, false); err == nil {
 		t.Fatal("expected error on numeric Anthropic text block in facts mode")
 	}
 }
