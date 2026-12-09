@@ -321,6 +321,21 @@ func TestReasoningHistoryMetadataDoesNotOpenItsStore(t *testing.T) {
 		t.Errorf("routing facts accessed the reasoning store %d times", reads)
 	}
 	reads = 0
+	if facts := parsedOf(provider.Chat, body, true, true); !facts.ok || facts.tokens <= 0 {
+		t.Fatalf("request metadata lost its token estimate: %+v", facts)
+	}
+	if reads != 0 {
+		t.Errorf("shared request metadata accessed the reasoning store %d times", reads)
+	}
+	reads = 0
+	withVideo := fmt.Appendf(nil, `{"model":"codex/gpt-6.2-sol","messages":[{"role":"user","content":"Run the check"},{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":"{}"}}]},{"role":"tool","tool_call_id":%q,"content":"ok"},{"role":"user","content":[{"type":"file","file":{"file_data":"data:video/webm;base64,AAAA","filename":"clip.webm"}}]}]}`, id, id)
+	if facts := parsedOf(provider.Chat, withVideo, false, false); !facts.ok || !facts.video || !facts.sized {
+		t.Fatalf("metadata fallback lost the video or its size: %+v", facts)
+	}
+	if reads != 0 {
+		t.Errorf("file metadata fallback accessed the reasoning store %d times", reads)
+	}
+	reads = 0
 	reply := fmt.Appendf(nil, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"check","arguments":"{}"}}]}}]}`, id)
 	turn := conversationTurn(provider.Chat, body, reply)
 	if turn.Cut || len(turn.Input) != 3 || turn.Input[1].Name != "check" || turn.Input[2].Text != "ok" || len(turn.Output) != 1 || turn.Output[0].Name != "check" {

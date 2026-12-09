@@ -144,7 +144,7 @@ var factsParsed atomic.Pointer[func(body []byte)]
 //
 // Only the size needs the whole conversation read (estimate counts the
 // assistant's words and the tools' outputs). The rest is read from a
-// parse for facts (parseIn), which leaves those out and decodes no string
+// parse for facts, which leaves those out and decodes no string
 // it can share: the video, search and hooks readers each parsed it all,
 // and as a hook gives back a body of its own they seldom found the
 // last one's, 6.7 of the 118.7 GB a user's gateway allocated in 12.7
@@ -231,7 +231,7 @@ func readParsed(proto provider.Protocol, body []byte, hooked, sized bool) parsed
 	if f := parsedRead.Load(); f != nil {
 		(*f)(body, sized)
 	}
-	req, err := parseIn(proto, body, !sized)
+	req, err := parseRequestFor(proto, body, !sized, false, false)
 	if err != nil {
 		return parsedFacts{}
 	}
@@ -241,7 +241,7 @@ func readParsed(proto provider.Protocol, body []byte, hooked, sized bool) parsed
 		if f := parsedRead.Load(); f != nil {
 			(*f)(body, true)
 		}
-		if req, err = parse(proto, body); err != nil {
+		if req, err = parseMetadata(proto, body); err != nil {
 			return parsedFacts{}
 		}
 		sized = true
