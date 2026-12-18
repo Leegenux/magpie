@@ -135,9 +135,8 @@ func (p Provider) OwnPaused() bool {
 		return false
 	}
 	return heldOf("ownPaused\x00"+p.Account.Agent+"\x00"+p.Account.User, func() bool {
-		loginsMu.Lock()
-		defer loginsMu.Unlock()
-		return pausedOwn(readLogins(), p.Account.Agent, p.Account.User)
+		ls, _ := wakeDue(catalogLogins(), offClock())
+		return pausedOwn(ls, p.Account.Agent, p.Account.User)
 	})
 }
 

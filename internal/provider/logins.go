@@ -199,6 +199,9 @@ var (
 	// a change made the next look due at once. It is read without
 	// loginsMu, so a look not yet due takes no lock (#1665).
 	loginsSeenAt atomic.Int64
+	// Once accounts have been discovered, one periodic look suffices.
+	// A first look, explicit refresh or invalidation still runs synchronously.
+	loginsScanning atomic.Bool
 )
 
 // loginsLookDue says the 30 seconds since the last look are up.
@@ -289,6 +292,19 @@ func validLogins(b []byte) bool {
 func readLogins() []savedLogin {
 	loginsCopied.Add(1)
 	return slices.Clone(sharedLogins()) // callers change theirs
+}
+
+// The stand-in and pause checks share one protected read (#5430). Keep
+// the raw list so callers can apply timed stops at the time of use.
+func catalogLogins() []savedLogin {
+	return heldOf("catalogLogins", func() []savedLogin {
+		loginsMu.Lock()
+		defer loginsMu.Unlock()
+		if settings.AccountDiscoveryOff() {
+			return nil
+		}
+		return rawLogins()
+	})
 }
 
 // loginsCopied counts readLogins' copies, for a test.
@@ -1164,10 +1180,15 @@ func rememberLogins(force bool) {
 	if !force && !loginsLookDue() {
 		return
 	}
-	// Claude Code's sign-in is read before the lock, which every request
-	// takes (Accounts): on a Mac it is a keychain read, which waits for a
-	// prompt's answer (keychainHold) when one is up. liveLogin below has
-	// it from claudeCredential's cache then (#9846).
+	if !force && loginsSeenAt.Load() != 0 {
+		if !loginsScanning.CompareAndSwap(false, true) {
+			return
+		}
+		defer loginsScanning.Store(false)
+	}
+	// Claude Code's sign-in is read before the lock: on a Mac it is a
+	// keychain read, which waits for a prompt's answer (keychainHold)
+	// when one is up. liveLogin uses claudeCredential's cache then (#9846).
 	if !accountRemoved("claude") && !claudeApart("claude") {
 		claudeCredential()
 	}
@@ -1177,7 +1198,6 @@ func rememberLogins(force bool) {
 	if !force && !loginsLookDue() {
 		return
 	}
-	loginsSeenAt.Store(time.Now().UnixNano())
 	was := readLogins()
 	ls := slices.Clone(was)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1234,6 +1254,7 @@ func rememberLogins(force bool) {
 	if changed && !onlySeenMoved(was, ls, now) {
 		_ = writeLoginsTold(ls, !sameButSeen(was, ls))
 	}
+	loginsSeenAt.Store(time.Now().UnixNano())
 }
 
 // seenEvery is how often an account still signed in has the time it was
@@ -1379,38 +1400,15 @@ func loginsNow(agent string) []Login {
 		}
 	}
 	rememberLogins(false)
-	loginsMu.Lock()
-	defer loginsMu.Unlock()
-	active := map[string]string{}
-	var liveCodex json.RawMessage
-	for _, a := range loginAgents {
-		if l, ok := liveLogin(a); ok {
-			active[a] = l.User
-			if a == "codex" {
-				liveCodex = l.Auth
-			}
-		}
-	}
+	ls, active, liveCodex, tokenUser := loginStateForList(agent)
 	var out []Login
-	ls := readLogins()
-	if _, ok := active["claude"]; !ok && claudeSignInUnsure() {
-		// read as Claude Code writes it: the account it held is still its own
-		if u := claudeHeldUser(ls); u != "" {
-			active["claude"] = u
-		}
-	}
-	tokenUser := ""
-	if agent == "" || agent == "claude" {
-		tokenUser = claudeTokenUserIn(ls, claudeTokenInUse())
-	}
 	standIn := ""
-	if _, ok := active["claude"]; !ok {
-		// the one the provider is listed on (claudeStandInAccount), a
-		// signed-out one too, which the row then says is signed out
+	if _, ok := active["claude"]; !ok && (agent == "" || agent == "claude") {
+		// Include a signed-out stand-in so the row can say to sign in again.
 		standIn = claudeListed(ls)
 	}
 	codexFirst := ""
-	if _, ok := active["codex"]; !ok {
+	if _, ok := active["codex"]; !ok && (agent == "" || agent == "codex") {
 		// the one codexStandInAccount lists the provider on
 		if l, ok := codexStandIn(ls); ok {
 			codexFirst = l.User
@@ -1481,6 +1479,37 @@ func loginsNow(agent string) []Login {
 		out = append(out, lg)
 	}
 	return append(out, side...)
+}
+
+// A switch changes both stores. Read them together, then release the file
+// lock before reading return preferences and other profiles (#5430).
+func loginStateForList(agent string) (ls []savedLogin, active map[string]string, liveCodex json.RawMessage, tokenUser string) {
+	loginsMu.Lock()
+	defer loginsMu.Unlock()
+	active = map[string]string{}
+	for _, a := range loginAgents {
+		// A Codex-only list need not touch Claude Code's credentials.
+		if agent != "" && agent != a {
+			continue
+		}
+		if l, ok := liveLogin(a); ok {
+			active[a] = l.User
+			if a == "codex" {
+				liveCodex = l.Auth
+			}
+		}
+	}
+	ls = readLogins()
+	if agent == "" || agent == "claude" {
+		if _, ok := active["claude"]; !ok && claudeSignInUnsure() {
+			// Claude Code may be rewriting the login it still holds.
+			if u := claudeHeldUser(ls); u != "" {
+				active["claude"] = u
+			}
+		}
+		tokenUser = claudeTokenUserIn(ls, claudeTokenInUse())
+	}
+	return ls, active, liveCodex, tokenUser
 }
 
 // InUseLogin is the account of an agent's the gateway goes to first: the
