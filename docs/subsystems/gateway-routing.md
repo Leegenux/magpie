@@ -801,6 +801,15 @@ incomplete reply. `TestVertexChatArgumentStream` and
 
 ## Constraints and failure behavior
 
+The gateway updates conversation affinity in memory on each answer. It
+writes `affinity.json` two seconds after the first change following an idle
+period. During a burst, automatic snapshots start at least ten seconds
+apart. Later answers share the pending deadline. A crash may lose up to
+ten seconds of changes. A normal shutdown or handover waits for a running
+write and flushes pending changes. `turn-rules.json` keeps its separate
+two-second timer. `TestSticksBurstWrites` exercises both periodic progress
+and the final flush.
+
 - A request `serve` answers itself before routing it (`turnedAway`: an unknown or switched-off model, a paused key, an account outside a key's accounts, every account held at its usage cap, a sealed subagent task and the rest) gets a finished row on the Routing page with its status and reason (`turnedAwayRoute` in [`turned_away_route.go`](../../internal/gateway/turned_away_route.go)) beside its usage row. Before, it had the usage row only. A Codex compaction held at the cap set in magpie answered "You've hit your usage limit" every turn, and the Routing page showed nothing (canlee886 on X; `TestTurnedAwayRequestHasARoute`, `TestCodexPathCappedLeavingModelCompactsLocally`).
 - A client's tool search on a Responses request tells the model every tool it loaded: functions and freeform `custom` tools, a namespace's under their flattened names (#8805). `searchFound` reads the same `foundNames` list as the loading metadata, on a translated request and a Responses relay alike, so a search that found only custom tools no longer reads "No tools matched the search." ([`responses.go`](../../internal/gateway/responses.go); `TestToolSearchSummaryIncludesCustomTools`, `TestToolSearchCustomSummaryThroughGateway`).
 - Routing facts, tool-loop checks and conversation recording read the tool IDs without reopening their carried Responses reasoning (`parseMetadata`, `readFacts`). A nameless assistant call with a well-formed reasoning key still marks an assistant step for turn counting after the cache entry expires. That marker keeps an image beside its tool result in the same turn. Request translation restores the reasoning from the call and uses the same original ID on its result (`unreasonCalls` in [`reasoning_carry.go`](../../internal/gateway/reasoning_carry.go)). Reading a recently used signature leaves its file timestamp alone. Concurrent readers of an old signature share a refresh, and pruning rechecks a candidate's age before removing it (`keptSignature` and `pruneSignatures` in [`gemini_sigstore.go`](../../internal/gateway/gemini_sigstore.go)). On Windows, replaying a long tool history previously reopened those files and rewrote their timestamps while the request waited to be routed.

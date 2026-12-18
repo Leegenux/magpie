@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -57,6 +58,46 @@ func TestSticksWrittenBehind(t *testing.T) {
 			t.Fatal("an answer never written")
 		}
 	}
+}
+
+func TestSticksBurstWrites(t *testing.T) {
+	fresh(t)
+	was := sticksFlushAfter
+	sticksFlushAfter = 2 * time.Second
+	defer func() { sticksFlushAfter = was }()
+	synctest.Test(t, func(t *testing.T) {
+		c := candidate{p: provider.Provider{ID: "a", Key: "k"}, model: "m", rest: "a"}
+		turn := func() int {
+			t.Helper()
+			b, err := os.ReadFile(sticksPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]savedStick
+			if err := json.Unmarshal(b, &saved); err != nil {
+				t.Fatal(err)
+			}
+			return saved["busy"].Turn
+		}
+		last, writes := 0, 0
+		for i := 1; i <= 7; i++ {
+			answered("busy", c, i, Usage{})
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if got := turn(); got != last {
+				last, writes = got, writes+1
+			}
+			time.Sleep(time.Second)
+		}
+		t.Logf("7 answers over 21 seconds: %d snapshots before shutdown, latest turn %d", writes, last)
+		if writes != 2 || last < 4 {
+			t.Errorf("want two snapshots with progress during the burst, got %d through turn %d", writes, last)
+		}
+		flushSticks()
+		if got := turn(); got != 7 {
+			t.Errorf("shutdown persisted turn %d, want 7", got)
+		}
+	})
 }
 
 func BenchmarkAnswered(b *testing.B) {
