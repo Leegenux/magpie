@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -67,6 +68,44 @@ func TestSticksWindowAMinute(t *testing.T) {
 	if sticksWindow < time.Minute {
 		t.Fatalf("affinity.json written every %v while a gateway is busy: %d times a minute", sticksWindow, int(time.Minute/sticksWindow))
 	}
+}
+
+func TestSticksBurstWrites(t *testing.T) {
+	fresh(t)
+	was := sticksFlushAfter
+	sticksFlushAfter = sticksWindow
+	defer func() { sticksFlushAfter = was }()
+	synctest.Test(t, func(t *testing.T) {
+		c := candidate{p: provider.Provider{ID: "a", Key: "k"}, model: "m", rest: "a"}
+		turn := func() int {
+			t.Helper()
+			b, err := os.ReadFile(sticksPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]savedStick
+			if err := json.Unmarshal(b, &saved); err != nil {
+				t.Fatal(err)
+			}
+			return saved["busy"].Turn
+		}
+		for i := 1; i <= 7; i++ {
+			answered("busy", c, i, Usage{})
+			time.Sleep(sticksWindow / 3)
+			synctest.Wait()
+			if i < 3 {
+				if _, err := os.Stat(sticksPath()); !os.IsNotExist(err) {
+					t.Fatal("affinity snapshot before the first window elapsed")
+				}
+			} else if got, want := turn(), i/3*3; got != want {
+				t.Fatalf("after answer %d saved turn %d, want %d", i, got, want)
+			}
+		}
+		flushSticks()
+		if got := turn(); got != 7 {
+			t.Errorf("shutdown persisted turn %d, want 7", got)
+		}
+	})
 }
 
 func BenchmarkAnswered(b *testing.B) {

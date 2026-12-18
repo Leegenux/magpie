@@ -268,12 +268,13 @@ const sticksWindow = time.Minute
 // sticksFlush is the write noteSticks has waiting, for the file at path.
 var sticksFlush struct {
 	sync.Mutex
-	pending bool
-	path    string
+	timer  *time.Timer
+	serial uint64
+	path   string
+	last   time.Time
 }
 
-// noteSticks has the file written within sticksFlushAfter: what this
-// magpie answered is in memory at once.
+// Later answers share the deadline, so a steady stream still reaches disk.
 func noteSticks() {
 	if sticksFlushAfter <= 0 {
 		saveSticks()
@@ -281,20 +282,25 @@ func noteSticks() {
 	}
 	path := sticksPath()
 	sticksFlush.Lock()
-	if sticksFlush.pending && sticksFlush.path == path {
-		sticksFlush.Unlock()
+	defer sticksFlush.Unlock()
+	if sticksFlush.path != path {
+		if sticksFlush.timer != nil {
+			sticksFlush.timer.Stop()
+		}
+		sticksFlush.path, sticksFlush.last = path, time.Time{}
+	} else if sticksFlush.timer != nil {
 		return
 	}
-	sticksFlush.pending, sticksFlush.path = true, path
-	sticksFlush.Unlock()
-	time.AfterFunc(sticksFlushAfter, func() { flushSticksAt(path) })
+	sticksFlush.serial++
+	serial := sticksFlush.serial
+	sticksFlush.timer = time.AfterFunc(sticksFlushAfter, func() { flushSticksAt(path, serial) })
 }
 
 // flushSticks writes what noteSticks has waiting: the gateway calls it as
 // it ends, so the magpie it hands over to, or the next start, reads it.
 // What a group's rules kept of each conversation goes with it.
 func flushSticks() {
-	flushSticksAt(sticksPath())
+	flushSticksAt(sticksPath(), 0)
 	flushRulesAt(rulesPath())
 }
 
@@ -304,16 +310,18 @@ func FlushSticks() { flushSticks() }
 
 // flushSticksAt writes the file at path when a write for it is waiting:
 // one waiting for another (a test's HOME before this one's) is dropped.
-func flushSticksAt(path string) {
+func flushSticksAt(path string, serial uint64) {
+	// Shutdown also waits for a timer that has already started writing.
+	sticksSaving.Lock()
+	defer sticksSaving.Unlock()
 	sticksFlush.Lock()
-	if !sticksFlush.pending || sticksFlush.path != path {
+	if sticksFlush.timer == nil || sticksFlush.path != path || (serial != 0 && serial != sticksFlush.serial) {
 		sticksFlush.Unlock()
 		return
 	}
-	sticksFlush.pending = false
 	sticksFlush.Unlock()
 	if path == sticksPath() {
-		saveSticks()
+		saveSticksLocked()
 	}
 }
 
@@ -387,9 +395,15 @@ func stickOf(key string) (stick, bool) {
 func saveSticks() {
 	sticksSaving.Lock()
 	defer sticksSaving.Unlock()
+	saveSticksLocked()
+}
+
+func saveSticksLocked() {
 	sticksFlush.Lock()
-	if sticksFlush.path == sticksPath() {
-		sticksFlush.pending = false // this write is the one waiting
+	if sticksFlush.path == sticksPath() && sticksFlush.timer != nil {
+		sticksFlush.timer.Stop()
+		sticksFlush.timer = nil
+		sticksFlush.last = time.Now()
 	}
 	sticksFlush.Unlock()
 	now := time.Now()
