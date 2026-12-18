@@ -35,6 +35,7 @@ var ocCallList struct {
 	sync.Mutex
 	stamp   string
 	checked time.Time
+	legacy  bool
 	files   []file
 }
 
@@ -50,11 +51,15 @@ func openCodeCallFiles() []file {
 	ocCallList.Lock()
 	defer ocCallList.Unlock()
 	stamp := ocStamp(path)
-	if stamp == ocCallList.stamp && time.Since(ocCallList.checked) < warmListingFor {
+	validFor := warmListingFor
+	if ocCallList.legacy {
+		validFor = ocRecheck
+	}
+	if stamp == ocCallList.stamp && time.Since(ocCallList.checked) < validFor {
 		return append([]file(nil), ocCallList.files...)
 	}
 	var out []file
-	var cacheable bool
+	var cacheable, legacy bool
 	withOCCallDB(path, func(db *sql.DB) {
 		if files, ok, fresh := ocListing(path, db, true); ok {
 			cacheable = fresh
@@ -62,12 +67,14 @@ func openCodeCallFiles() []file {
 			return
 		}
 		out = openCodeDBFilesIn("opencode", path, db, "COUNT(m.id) + COALESCE(SUM(m.time_updated), 0)")
+		legacy = true
 		cacheable = len(out) > 0
 		for i := range out {
 			out[i].w().oc = nil
 		}
 	})
 	if cacheable {
+		ocCallList.legacy = legacy
 		ocCallList.stamp, ocCallList.checked, ocCallList.files = stamp, time.Now(), out
 		return append([]file(nil), out...)
 	}

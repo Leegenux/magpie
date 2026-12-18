@@ -49,7 +49,9 @@ func ocListing(path string, db *sql.DB, calls bool) (files []file, ok, fresh boo
 		old = ocSnapshot{rebuilt: now}
 	}
 	stamp := ocStamp(path)
-	if now.Sub(old.checked) >= warmListingFor || (old.stamp != stamp && !quiet()) {
+	// Sessions also supplies the active-session guard for deletion. Windows
+	// may leave an open WAL's timestamp unchanged across commits.
+	if !calls || now.Sub(old.checked) >= warmListingFor || (old.stamp != stamp && !quiet()) {
 		// V1 and partly migrated databases still need the mixed-table reader.
 		if !ocHasTable(db, "event_sequence") || !ocHasTable(db, "session_v2") || (ocHasTable(db, "session") && !ocMigrated(db)) {
 			ocVersions.snapshot = ocSnapshot{}

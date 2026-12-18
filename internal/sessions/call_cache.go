@@ -375,7 +375,10 @@ func readCallsFor(f file, source bool) *callFile {
 		old = loadKept(f)
 		owned = true
 	}
-	if old != nil && old.Size == f.size && old.Mod == f.mod.UnixNano() {
+	// A reparented OpenCode subtree can change roots without a single
+	// message changing in its descendants. Their calls carry the root ID.
+	if old != nil && old.Size == f.size && old.Mod == f.mod.UnixNano() &&
+		(f.agent != "opencode" || f.key == "" || old.Session == strings.TrimPrefix(f.key, "opencode:")) {
 		if owned && windowMayStay(old, source) {
 			// a Claude session's calls a parse read along (callsRide) left
 			// their window on disk, not here
