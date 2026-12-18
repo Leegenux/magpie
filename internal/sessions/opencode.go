@@ -306,6 +306,11 @@ func openCodeDBFiles(agent, path string) []file {
 	if db == nil {
 		return nil
 	}
+	if agent == "opencode" {
+		if files, ok, _ := ocListing(path, db, false); ok {
+			return files
+		}
+	}
 	return openCodeDBFilesIn(agent, path, db, "COUNT(m.id)")
 }
 
