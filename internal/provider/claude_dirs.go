@@ -828,14 +828,7 @@ func claudeSignedOut(l savedLogin) string {
 // to the saved state on each lookup, since a stop can expire between
 // lookups without a write to invalidate the held result.
 func claudeStandInAccount() (Provider, bool) {
-	saved := heldOf("claudeStandInLogins", func() []savedLogin {
-		loginsMu.Lock()
-		defer loginsMu.Unlock()
-		if settings.AccountDiscoveryOff() {
-			return nil
-		}
-		return rawLogins()
-	})
+	saved := catalogLogins()
 	ls, _ := wakeDue(saved, offClock())
 	user := claudeListed(ls)
 	if user == "" {
