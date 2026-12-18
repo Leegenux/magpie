@@ -737,6 +737,23 @@ Implementation: [`internal/usage/gateway_sessions.go`](../../internal/usage/gate
 
 ## Which agents' sessions magpie reads
 
+For OpenCode 2, Sessions and Usage share the per-session message counts and
+timestamps in [`opencode_listing.go`](../../internal/sessions/opencode_listing.go).
+A listing reads the session IDs, parents, update times and `event_sequence`
+in one SQLite snapshot. It aggregates messages again for sessions that are
+new, have changed or lack a sequence. Changing a parent also changes the
+root used to attribute cached calls (`TestOpenCodeReparentCalls`).
+
+Sessions checks the database even when an open WAL has the same timestamp.
+Background call listing can reuse a recent snapshot for ten seconds. The
+next refresh after five minutes rebuilds the aggregates to reconcile edits
+outside the event stream. Before permanent deletion, magpie checks the
+target's and its children's message timestamps directly, even if no event
+advanced their sequences. If that check fails, the CLI is never called.
+Older and mixed schemas keep the existing listing reader.
+`TestOpenCodeIncrementalListing` counts reads of an unchanged child while
+an older reply in its parent changes.
+
 An agent's own session files are read only when the user allows that
 agent (RustCats on X: a new install showed every agent's history before
 anyone agreed). `sessions.Reads(agent)` in

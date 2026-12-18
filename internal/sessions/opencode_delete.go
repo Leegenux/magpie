@@ -51,6 +51,19 @@ func deleteOpenCode(id string, fs []file, s Session, seen func(key string) bool)
 		if mt := f.mod.Time(); !mt.IsZero() && now.Sub(mt) < ActiveWindow {
 			return Trashed{}, ErrActive
 		}
+		// Deletion is permanent. Check the target and each child directly:
+		// an external edit can leave both session time and sequence intact.
+		if store, ok := f.m().oc.(ocV2DB); ok {
+			var active bool
+			err := store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_message
+				WHERE session_id = ? AND time_updated > ?)`, f.m().sid, now.Add(-ActiveWindow).UnixMilli()).Scan(&active)
+			if err != nil {
+				return Trashed{}, fmt.Errorf("checking OpenCode session activity: %w", err)
+			}
+			if active {
+				return Trashed{}, ErrActive
+			}
+		}
 	}
 	bin := findOpenCodeBin()
 	if bin == "" {

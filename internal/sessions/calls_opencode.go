@@ -29,12 +29,14 @@ import (
 // ocGatewayProvider is whether an OpenCode provider id is magpie's gateway.
 func ocGatewayProvider(id string) bool { return id == "magpie" || id == "dial" }
 
-// ocCallList is the last listing of OpenCode's database, kept while the
-// database and its WAL are as they were.
+// Keep the handle-free call listing on unchanged polls, including on
+// older schemas which cannot share the incremental V2 snapshot.
 var ocCallList struct {
 	sync.Mutex
-	stamp string
-	files []file
+	stamp   string
+	checked time.Time
+	legacy  bool
+	files   []file
 }
 
 // openCodeCallFiles are OpenCode's sessions as call sources.
@@ -46,23 +48,37 @@ func openCodeCallFiles() []file {
 	if !fileExists(path) {
 		return openCodeJSONFiles(filepath.Join(OpenCodeDir(), "storage"))
 	}
-	stamp := ocStamp(path)
 	ocCallList.Lock()
 	defer ocCallList.Unlock()
-	if stamp != "" && stamp == ocCallList.stamp {
+	stamp := ocStamp(path)
+	validFor := warmListingFor
+	if ocCallList.legacy {
+		validFor = ocRecheck
+	}
+	if stamp == ocCallList.stamp && time.Since(ocCallList.checked) < validFor {
 		return append([]file(nil), ocCallList.files...)
 	}
 	var out []file
-	// the size is the sum of the messages' times as well as their count, so
-	// an older message written again tells too, not only the latest
+	var cacheable, legacy bool
 	withOCCallDB(path, func(db *sql.DB) {
+		if files, ok, fresh := ocListing(path, db, true); ok {
+			cacheable = fresh
+			out = files
+			return
+		}
 		out = openCodeDBFilesIn("opencode", path, db, "COUNT(m.id) + COALESCE(SUM(m.time_updated), 0)")
+		legacy = true
+		cacheable = len(out) > 0
+		for i := range out {
+			out[i].w().oc = nil
+		}
 	})
-	for i := range out {
-		out[i].w().oc = nil // the handle is not kept; a read opens it again
+	if cacheable {
+		ocCallList.legacy = legacy
+		ocCallList.stamp, ocCallList.checked, ocCallList.files = stamp, time.Now(), out
+		return append([]file(nil), out...)
 	}
-	ocCallList.stamp, ocCallList.files = stamp, out
-	return append([]file(nil), out...)
+	return out
 }
 
 // ocStamp is what tells OpenCode's database changed: it and its WAL's sizes
@@ -137,6 +153,9 @@ func withOCCallDB(path string, fn func(*sql.DB)) bool {
 func resetOCCalls() {
 	ocCallList.Lock()
 	ocCallList.stamp, ocCallList.files = "", nil
+	ocVersions.Lock()
+	ocVersions.snapshot = ocSnapshot{}
+	ocVersions.Unlock()
 	ocCallList.Unlock()
 	ocCallDBs.Lock()
 	defer ocCallDBs.Unlock()

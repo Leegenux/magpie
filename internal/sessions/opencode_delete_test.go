@@ -96,6 +96,24 @@ func TestOpenCodeDeleteCallsCLIAndKeepsUsage(t *testing.T) {
 	}
 }
 
+func TestOpenCodeDeleteChecksChildWithoutSequenceChange(t *testing.T) {
+	inZone(t, 0)
+	db := ocVersioned(t)
+	t.Cleanup(ForceCLIGone())
+	ocListed(t, openCodeFiles(), ocChild)
+	// A direct edit can bypass OpenCode's event stream. Deleting the
+	// parent permanently deletes this child too.
+	ocListingExec(t, db, `UPDATE messages SET time_updated=? WHERE id='msg_0004'`, time.Now().UnixMilli())
+	called := false
+	stubOpenCodeDelete(t, func(context.Context, string, string) error {
+		called = true
+		return errors.New("unexpected delete")
+	})
+	if _, err := Delete("opencode", ocMain); !errors.Is(err, ErrActive) || called {
+		t.Fatalf("active child after direct edit: delete returned %v, CLI called %v", err, called)
+	}
+}
+
 func TestOpenCodeDeleteRejectsActiveAndRollsBackOnError(t *testing.T) {
 	inZone(t, 0)
 	data, _ := setupMore(t)
