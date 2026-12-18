@@ -240,14 +240,10 @@ var sticks = struct {
 // sticksSaving keeps one write of the file at a time, the latest last.
 var sticksSaving sync.Mutex
 
-// sticksFlushAfter is how long a conversation answered waits before the
-// file is written: what is answered meanwhile goes in the same write, so a
-// gateway answering many requests a second writes it once in a while, not
-// once a request (up to 512 conversations marshalled, written and renamed
-// on every answer, each after the last). A crash loses the last moment's;
-// flushSticks, as the gateway ends, loses nothing. In a test binary it is
-// 0, the file written at once, as it was: a write left waiting would
-// outlive the test and write into its temp folder as it is removed.
+// The first answer after an idle spell and rule changes take two seconds.
+// During a burst, space the full affinity snapshots ten seconds apart.
+// A crash can lose that interval. Shutdown flushes it immediately.
+// Tests normally write synchronously so no timer outlives their home.
 var sticksFlushAfter = func() time.Duration {
 	if testing.Testing() {
 		return 0
@@ -255,15 +251,19 @@ var sticksFlushAfter = func() time.Duration {
 	return 2 * time.Second
 }()
 
+const sticksWriteGap = 10 * time.Second
+
 // sticksFlush is the write noteSticks has waiting, for the file at path.
 var sticksFlush struct {
 	sync.Mutex
-	pending bool
-	path    string
+	timer  *time.Timer
+	serial uint64
+	path   string
+	last   time.Time
+	retry  bool
 }
 
-// noteSticks has the file written within sticksFlushAfter: what this
-// magpie answered is in memory at once.
+// Later answers share the deadline, so a steady stream still reaches disk.
 func noteSticks() {
 	if sticksFlushAfter <= 0 {
 		saveSticks()
@@ -271,20 +271,27 @@ func noteSticks() {
 	}
 	path := sticksPath()
 	sticksFlush.Lock()
-	if sticksFlush.pending && sticksFlush.path == path {
-		sticksFlush.Unlock()
+	defer sticksFlush.Unlock()
+	if sticksFlush.path != path {
+		if sticksFlush.timer != nil {
+			sticksFlush.timer.Stop()
+		}
+		sticksFlush.path, sticksFlush.last = path, time.Time{}
+		sticksFlush.retry = false
+	} else if sticksFlush.timer != nil {
 		return
 	}
-	sticksFlush.pending, sticksFlush.path = true, path
-	sticksFlush.Unlock()
-	time.AfterFunc(sticksFlushAfter, func() { flushSticksAt(path) })
+	delay := max(sticksFlushAfter, sticksWriteGap-time.Since(sticksFlush.last))
+	sticksFlush.serial++
+	serial := sticksFlush.serial
+	sticksFlush.timer = time.AfterFunc(delay, func() { flushSticksAt(path, serial) })
 }
 
 // flushSticks writes what noteSticks has waiting: the gateway calls it as
 // it ends, so the magpie it hands over to, or the next start, reads it.
 // What a group's rules kept of each conversation goes with it.
 func flushSticks() {
-	flushSticksAt(sticksPath())
+	flushSticksAt(sticksPath(), 0)
 	flushRulesAt(rulesPath())
 }
 
@@ -294,16 +301,19 @@ func FlushSticks() { flushSticks() }
 
 // flushSticksAt writes the file at path when a write for it is waiting:
 // one waiting for another (a test's HOME before this one's) is dropped.
-func flushSticksAt(path string) {
+func flushSticksAt(path string, serial uint64) {
+	// Shutdown also waits for a timer that has already started writing.
+	sticksSaving.Lock()
+	defer sticksSaving.Unlock()
 	sticksFlush.Lock()
-	if !sticksFlush.pending || sticksFlush.path != path {
+	if sticksFlush.path != path || (serial != 0 && serial != sticksFlush.serial) ||
+		(sticksFlush.timer == nil && !(serial == 0 && sticksFlush.retry)) {
 		sticksFlush.Unlock()
 		return
 	}
-	sticksFlush.pending = false
 	sticksFlush.Unlock()
 	if path == sticksPath() {
-		saveSticks()
+		saveSticksLocked()
 	}
 }
 
@@ -377,9 +387,19 @@ func stickOf(key string) (stick, bool) {
 func saveSticks() {
 	sticksSaving.Lock()
 	defer sticksSaving.Unlock()
+	saveSticksLocked()
+}
+
+func saveSticksLocked() {
+	target := sticksPath()
 	sticksFlush.Lock()
-	if sticksFlush.path == sticksPath() {
-		sticksFlush.pending = false // this write is the one waiting
+	if sticksFlush.path == target && sticksFlush.timer != nil {
+		sticksFlush.timer.Stop()
+		sticksFlush.timer = nil
+		sticksFlush.last = time.Now()
+		// Leave a failed replacement pending for shutdown. A later
+		// answer can schedule another attempt without a busy retry loop.
+		sticksFlush.retry = true
 	}
 	sticksFlush.Unlock()
 	now := time.Now()
@@ -396,7 +416,7 @@ func saveSticks() {
 	sticks.Unlock()
 	slices.SortFunc(ks, func(a, b keptStick) int { return cmp.Compare(b.at, a.at) })
 	ks = ks[:min(len(ks), sticksKept)]
-	path := sticksPath()
+	path := target
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
@@ -413,6 +433,11 @@ func saveSticks() {
 		os.Remove(tmp)
 		return
 	}
+	sticksFlush.Lock()
+	if sticksFlush.path == target {
+		sticksFlush.retry = false
+	}
+	sticksFlush.Unlock()
 	if fi, err := os.Stat(path); err == nil {
 		sticks.Lock()
 		// what this magpie wrote isn't read back as another's
