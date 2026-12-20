@@ -373,9 +373,11 @@ type set struct {
 }
 
 var (
-	loadMu    sync.Mutex
-	cur       atomic.Pointer[set]
-	nextCheck atomic.Int64
+	loadMu     sync.Mutex
+	cur        atomic.Pointer[set]
+	nextCheck  atomic.Int64
+	refreshing atomic.Bool
+	stampFunc  = stamp
 )
 
 // List is the agents the plugins switched on add, in plugins.json's
@@ -398,10 +400,16 @@ func current() *set {
 	s := cur.Load()
 	now := time.Now().UnixNano()
 	n := nextCheck.Load()
-	if s != nil && (now < n || !nextCheck.CompareAndSwap(n, now+int64(time.Second))) {
+	if s != nil && now < n {
 		return s
 	}
-	st := stamp()
+	if s != nil {
+		if nextCheck.CompareAndSwap(n, now+int64(time.Second)) && refreshing.CompareAndSwap(false, true) {
+			go refresh(s)
+		}
+		return s
+	}
+	st := stampFunc()
 	if s != nil && s.stamp == st {
 		return s
 	}
@@ -413,6 +421,17 @@ func current() *set {
 	s = load(st)
 	cur.Store(s)
 	return s
+}
+
+func refresh(previous *set) {
+	defer refreshing.Store(false)
+	st := stampFunc()
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	if cur.Load() != previous {
+		return
+	}
+	cur.Store(load(st))
 }
 
 type found struct {
