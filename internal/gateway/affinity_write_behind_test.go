@@ -108,6 +108,32 @@ func TestSticksBurstWrites(t *testing.T) {
 	})
 }
 
+func TestSticksShutdownRetriesFailedWrite(t *testing.T) {
+	fresh(t)
+	was := sticksFlushAfter
+	sticksFlushAfter = 2 * time.Second
+	defer func() { sticksFlushAfter = was }()
+	synctest.Test(t, func(t *testing.T) {
+		tmp := sticksPath() + ".magpie-tmp"
+		if err := os.MkdirAll(tmp, 0700); err != nil {
+			t.Fatal(err)
+		}
+		answered("retry", candidate{p: provider.Provider{ID: "a", Key: "k"}, model: "m", rest: "a"}, 8, Usage{})
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if _, err := os.Stat(sticksPath()); !os.IsNotExist(err) {
+			t.Fatal("initial write should fail")
+		}
+		os.Remove(tmp)
+		flushSticks()
+		b, err := os.ReadFile(sticksPath())
+		var saved map[string]savedStick
+		if err != nil || json.Unmarshal(b, &saved) != nil || saved["retry"].Turn != 8 {
+			t.Fatalf("shutdown did not retry: %v", err)
+		}
+	})
+}
+
 func BenchmarkAnswered(b *testing.B) {
 	was := sticksFlushAfter
 	sticksFlushAfter = sticksWindow // as outside a test binary

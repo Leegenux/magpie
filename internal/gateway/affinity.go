@@ -271,7 +271,7 @@ var sticksFlush struct {
 	timer  *time.Timer
 	serial uint64
 	path   string
-	last   time.Time
+	retry  bool
 }
 
 // Later answers share the deadline, so a steady stream still reaches disk.
@@ -287,7 +287,8 @@ func noteSticks() {
 		if sticksFlush.timer != nil {
 			sticksFlush.timer.Stop()
 		}
-		sticksFlush.path, sticksFlush.last = path, time.Time{}
+		sticksFlush.path = path
+		sticksFlush.retry = false
 	} else if sticksFlush.timer != nil {
 		return
 	}
@@ -315,7 +316,8 @@ func flushSticksAt(path string, serial uint64) {
 	sticksSaving.Lock()
 	defer sticksSaving.Unlock()
 	sticksFlush.Lock()
-	if sticksFlush.timer == nil || sticksFlush.path != path || (serial != 0 && serial != sticksFlush.serial) {
+	if sticksFlush.path != path || (serial != 0 && serial != sticksFlush.serial) ||
+		(sticksFlush.timer == nil && !(serial == 0 && sticksFlush.retry)) {
 		sticksFlush.Unlock()
 		return
 	}
@@ -399,11 +401,14 @@ func saveSticks() {
 }
 
 func saveSticksLocked() {
+	target := sticksPath()
 	sticksFlush.Lock()
-	if sticksFlush.path == sticksPath() && sticksFlush.timer != nil {
+	if sticksFlush.path == target && sticksFlush.timer != nil {
 		sticksFlush.timer.Stop()
 		sticksFlush.timer = nil
-		sticksFlush.last = time.Now()
+		// Leave a failed replacement pending for shutdown. A later
+		// answer can schedule another attempt without a busy retry loop.
+		sticksFlush.retry = true
 	}
 	sticksFlush.Unlock()
 	now := time.Now()
@@ -420,7 +425,7 @@ func saveSticksLocked() {
 	sticks.Unlock()
 	slices.SortFunc(ks, func(a, b keptStick) int { return cmp.Compare(b.at, a.at) })
 	ks = ks[:min(len(ks), sticksKept)]
-	path := sticksPath()
+	path := target
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
@@ -437,6 +442,11 @@ func saveSticksLocked() {
 		os.Remove(tmp)
 		return
 	}
+	sticksFlush.Lock()
+	if sticksFlush.path == target {
+		sticksFlush.retry = false
+	}
+	sticksFlush.Unlock()
 	if fi, err := os.Stat(path); err == nil {
 		sticks.Lock()
 		// what this magpie wrote isn't read back as another's
