@@ -38,7 +38,7 @@ func TestCurrentReturnsCachedAgentsWhileStampRefreshes(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		 t.Fatal("background stamp refresh did not start")
+		t.Fatal("background stamp refresh did not start")
 	}
 	close(release)
 	select {
