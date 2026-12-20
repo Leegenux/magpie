@@ -130,9 +130,37 @@ func TestOpenCodeRecheckAndLegacyListing(t *testing.T) {
 	}
 	ocListingExec(t, db, `DROP TABLE event_sequence`)
 	openCodeCallFiles()
+	ocCallList.Lock()
+	ocCallList.checked = time.Now().Add(-2 * warmListingFor)
+	ocCallList.Unlock()
 	ocOldReads.Store(0)
 	if len(openCodeCallFiles()) != 3 || ocOldReads.Load() != 0 {
 		t.Fatal("re-read an unchanged older database without event_sequence")
+	}
+}
+
+func TestOpenCodeForegroundSameStamp(t *testing.T) {
+	db := ocVersioned(t)
+	old := ocListed(t, openCodeFiles(), ocMain)
+	ocListingExec(t, db, `DELETE FROM messages WHERE id='msg_0002'`)
+	ocListingExec(t, db, `UPDATE event_sequence SET seq=seq+1 WHERE aggregate_id=?`, ocMain)
+	// An open WAL on Windows can have the same visible size and mtime.
+	ocVersions.Lock()
+	ocVersions.snapshot.stamp = ocStamp(openCodeDB())
+	ocVersions.Unlock()
+	if got := ocListed(t, openCodeFiles(), ocMain); got.size != old.size-1 {
+		t.Fatal("foreground missed committed change on an unchanged WAL stamp")
+	}
+}
+
+func TestOpenCodeReparentCalls(t *testing.T) {
+	db := ocVersioned(t)
+	if got := ocCalls(t)["msg_0004"].Session; got != ocMain {
+		t.Fatalf("initial root %s", got)
+	}
+	ocListingExec(t, db, `UPDATE session_v2 SET parent_id=NULL WHERE id=?`, ocChild)
+	if got := ocCalls(t)["msg_0004"].Session; got != ocChild {
+		t.Fatalf("stale root %s", got)
 	}
 }
 
